@@ -1,4 +1,5 @@
 use crate::NetEndpoint;
+use crate::protocol::sd::MAX_TTL;
 use core::net::IpAddr;
 use heapless::index_map::FnvIndexMap;
 
@@ -10,6 +11,9 @@ use heapless::index_map::FnvIndexMap;
 /// (`heapless::FnvIndexMap` stores entries inline).
 pub const SERVICE_REGISTRY_CAP: usize =
     crate::from_env_or(option_env!("SIMPLE_SOMEIP_SERVICE_REGISTRY_CAP"), 64);
+
+/// How often [`ServiceRegistry::tick`] runs while an Offer can run out.
+pub const TICK: core::time::Duration = core::time::Duration::from_secs(1);
 
 /// Identifies one service instance by its wire identity: the service id
 /// plus the provider's transport endpoint. Per AUTOSAR `PRS_SOMEIP`
@@ -66,6 +70,18 @@ pub struct ServiceEndpointInfo {
     /// The address of the SD sender whose Offer registered this entry, or
     /// `None` for an entry only `Client::add_endpoint` registered.
     pub offered_by: Option<IpAddr>,
+    /// Ticks left before the TTL of the registering Offer runs out; `None`
+    /// for an entry no Offer registered and for an Offer TTL of [`MAX_TTL`].
+    pub ticks_left: Option<u32>,
+}
+
+impl ServiceEndpointInfo {
+    /// The [`ServiceEndpointInfo::ticks_left`] of an Offer valid for `ttl`
+    /// seconds: it runs out between `ttl` and `ttl` + 1 [`TICK`]s later.
+    #[must_use]
+    pub fn ticks_for_ttl(ttl: u32) -> Option<u32> {
+        (ttl != MAX_TTL).then(|| ttl.saturating_add(1))
+    }
 }
 
 #[derive(Debug, Default)]
@@ -130,6 +146,7 @@ impl ServiceRegistry {
             major_version: offered.map_or(0xFF, |offered| offered.major_version),
             minor_version: offered.map_or(0xFFFF_FFFF, |offered| offered.minor_version),
             offered_by: offered.and_then(|offered| offered.offered_by),
+            ticks_left: offered.and_then(|offered| offered.ticks_left),
         };
         self.insert(key, info)
     }
@@ -160,6 +177,29 @@ impl ServiceRegistry {
     pub fn get(&self, key: ServiceEndpointKey) -> Option<&ServiceEndpointInfo> {
         self.endpoints.get(&key)
     }
+
+    /// Ages every Offer-registered entry by one [`TICK`], removes those whose
+    /// TTL ran out and calls `expired` with each of them.
+    pub fn tick(&mut self, mut expired: impl FnMut(ServiceEndpointKey, ServiceEndpointInfo)) {
+        self.endpoints.retain(|&key, info| {
+            let Some(ticks) = info.ticks_left.as_mut() else {
+                return true;
+            };
+            *ticks -= 1;
+            if *ticks > 0 {
+                return true;
+            }
+            expired(key, *info);
+            false
+        });
+    }
+
+    /// Whether an entry's Offer can run out, so [`Self::tick`] must run.
+    pub fn ticking(&self) -> bool {
+        self.endpoints
+            .values()
+            .any(|info| info.ticks_left.is_some())
+    }
 }
 
 #[cfg(test)]
@@ -177,12 +217,14 @@ mod tests {
             major_version: 1,
             minor_version: 0,
             offered_by: None,
+            ticks_left: None,
         }
     }
     fn offered_info(instance: u16, major_version: u8, sender: Ipv4Addr) -> ServiceEndpointInfo {
         ServiceEndpointInfo {
             major_version,
             offered_by: Some(sender.into()),
+            ticks_left: ServiceEndpointInfo::ticks_for_ttl(3),
             ..info(instance)
         }
     }
@@ -306,6 +348,71 @@ mod tests {
         for port in 30002..=30005 {
             assert!(reg.get(key(0x47, B, port)).is_some(), "port {port}");
         }
+    }
+
+    fn expired_ports(reg: &mut ServiceRegistry) -> heapless::Vec<u16, 4> {
+        let mut ports = heapless::Vec::new();
+        reg.tick(|key, _| ports.push(key.endpoint.addr.port()).unwrap());
+        ports
+    }
+
+    #[test]
+    fn an_offer_runs_out_after_its_ttl_plus_one_tick() {
+        let mut reg = ServiceRegistry::default();
+        reg.record_offer(key(0x47, A, 30001), offered_info(54, 1, A))
+            .unwrap();
+        for _ in 0..3 {
+            assert!(expired_ports(&mut reg).is_empty());
+            assert!(reg.ticking());
+        }
+        assert_eq!(expired_ports(&mut reg), [30001]);
+        assert!(reg.get(key(0x47, A, 30001)).is_none());
+        assert!(!reg.ticking());
+    }
+
+    #[test]
+    fn a_renewing_offer_restarts_the_ttl() {
+        let mut reg = ServiceRegistry::default();
+        reg.record_offer(key(0x47, A, 30001), offered_info(54, 1, A))
+            .unwrap();
+        for _ in 0..3 {
+            assert!(expired_ports(&mut reg).is_empty());
+        }
+        reg.record_offer(key(0x47, A, 30001), offered_info(54, 1, A))
+            .unwrap();
+        for _ in 0..3 {
+            assert!(expired_ports(&mut reg).is_empty());
+        }
+        assert_eq!(expired_ports(&mut reg), [30001]);
+    }
+
+    #[test]
+    fn max_ttl_and_add_endpoint_entries_never_run_out() {
+        let mut reg = ServiceRegistry::default();
+        let forever = ServiceEndpointInfo {
+            ticks_left: ServiceEndpointInfo::ticks_for_ttl(MAX_TTL),
+            ..offered_info(54, 1, A)
+        };
+        reg.record_offer(key(0x47, A, 30001), forever).unwrap();
+        reg.add_endpoint(key(0x47, A, 30002), 54, 40002).unwrap();
+        assert!(!reg.ticking());
+        for _ in 0..10 {
+            assert!(expired_ports(&mut reg).is_empty());
+        }
+        assert!(reg.get(key(0x47, A, 30001)).is_some());
+        assert!(reg.get(key(0x47, A, 30002)).is_some());
+    }
+
+    #[test]
+    fn add_endpoint_on_an_offered_entry_keeps_its_ttl() {
+        let mut reg = ServiceRegistry::default();
+        reg.record_offer(key(0x47, A, 30001), offered_info(54, 1, A))
+            .unwrap();
+        reg.add_endpoint(key(0x47, A, 30001), 54, 40001).unwrap();
+        for _ in 0..3 {
+            assert!(expired_ports(&mut reg).is_empty());
+        }
+        assert_eq!(expired_ports(&mut reg), [30001]);
     }
 
     #[test]

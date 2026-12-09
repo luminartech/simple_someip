@@ -227,8 +227,8 @@ async fn start_client(
 ///
 /// Entries are reported as the library interprets them: every `OfferService`
 /// is a `ServiceAvailable` at the endpoint the library's own offered-endpoint
-/// mapping assigns it (the one its client registers), and only a
-/// `StopOfferService` (an Offer entry with TTL 0) that names an endpoint is a
+/// mapping assigns it (the one its client registers). A `StopOfferService`
+/// (an Offer entry with TTL 0) and an `OfferExpired` update are each a
 /// `ServiceGone`.
 async fn report_updates(
     client: StdClient,
@@ -323,6 +323,14 @@ async fn report_updates(
             }
             ClientUpdate::Error(e) => out.push(Observation::RuntimeError {
                 message: e.to_string(),
+            }),
+            ClientUpdate::OfferExpired {
+                endpoint,
+                instance_id,
+                ..
+            } => out.push(Observation::ServiceGone {
+                service: endpoint.service_id,
+                instance: instance_id,
             }),
             ClientUpdate::SenderRebooted(addr) => {
                 eprintln!("std runtime: client reported that {addr} rebooted");
