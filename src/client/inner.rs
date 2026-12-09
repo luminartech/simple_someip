@@ -3,6 +3,7 @@ use crate::log::{debug, error, info, trace, warn};
 use core::future;
 use core::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use core::task::Poll;
+use futures_util::future::{Fuse, FusedFuture};
 use futures_util::{FutureExt, pin_mut, select_biased};
 use heapless::{Deque, index_map::FnvIndexMap};
 #[cfg(all(test, feature = "client-tokio"))]
@@ -18,7 +19,7 @@ use crate::{
     Timer,
     client::{
         ClientUpdate, DiscoveryMessage,
-        service_registry::{ServiceEndpointInfo, ServiceEndpointKey, ServiceRegistry},
+        service_registry::{ServiceEndpointInfo, ServiceEndpointKey, ServiceRegistry, TICK},
         session::{SessionTracker, SessionVerdict, TransportKind},
         socket_manager::{ReceivedMessage, SocketManager},
     },
@@ -350,12 +351,9 @@ pub(super) struct Inner<
     /// and the spawner internally; see
     /// [`crate::client::bind_dispatch`] for the two impls.
     dispatch: D,
-    /// Async sleep primitive used by the run-loop's idle tick and any
-    /// future periodic-emission paths. On `client-tokio` builds this is
-    /// [`TokioTimer`] (which wraps `tokio::time::sleep`).
-    timer: Tm,
-    /// Phantom data to represent the generic message definitions
-    phantom: core::marker::PhantomData<PayloadDefinitions>,
+    /// Phantom data to represent the generic message definitions, and the
+    /// [`Timer`] [`Self::run_future`] sleeps on.
+    phantom: core::marker::PhantomData<(PayloadDefinitions, Tm)>,
 }
 
 impl<P: PayloadWireFormat, Tm: Timer, R: E2EHandle + Clone, C: ChannelFactory, D> core::fmt::Debug
@@ -436,10 +434,9 @@ where
             e2e,
             multicast_loopback,
             dispatch,
-            timer,
             phantom: core::marker::PhantomData,
         };
-        (control_sender, update_receiver, inner.run_future())
+        (control_sender, update_receiver, inner.run_future(timer))
     }
 
     async fn bind_discovery(&mut self) -> Result<(), Error> {
@@ -702,6 +699,7 @@ where
                     major_version: instance.service.major_version(),
                     minor_version: instance.minor_version,
                     offered_by: Some(source.ip()),
+                    ticks_left: ServiceEndpointInfo::ticks_for_ttl(instance.ttl),
                 };
                 if service_registry.record_offer(key, info).is_ok() {
                     trace!(
@@ -1191,9 +1189,16 @@ where
     }
 
     #[allow(clippy::too_many_lines)]
-    async fn run_future(mut self) {
+    async fn run_future(mut self, timer: Tm) {
         info!("SOME/IP Client processing loop started");
+        // Ages the registry's offers. It lives across iterations, so steady
+        // traffic on the other arms cannot keep it from firing.
+        let tick = Fuse::terminated();
+        pin_mut!(tick);
         loop {
+            if tick.is_terminated() && self.service_registry.ticking() {
+                tick.set(timer.sleep(TICK).fuse());
+            }
             // Scope the `&mut self` destructure + pinned per-iteration
             // futures so all borrows of `self` drop before we call
             // `self.handle_control_message().await` below. `pin_mut!`
@@ -1213,7 +1218,6 @@ where
                     service_registry,
                     e2e,
                     run,
-                    timer,
                     ..
                 } = &mut self;
                 // Build fresh per-iteration futures and fuse them for
@@ -1278,6 +1282,15 @@ where
                         // The sender has been dropped, so we should exit
                         *run = false;
                     }
+                }
+                () = tick.as_mut() => {
+                    service_registry.tick(|endpoint, info| {
+                        debug!("Registry: offer of 0x{:04X} at {:?} expired", endpoint.service_id, endpoint.endpoint);
+                        let _ = update_sender.send_now(ClientUpdate::OfferExpired {
+                            endpoint,
+                            instance_id: info.instance_id,
+                        });
+                    });
                 }
                 () = sleep_fut => {}
                 // Receive a discovery message
@@ -1605,7 +1618,6 @@ mod tests {
                 spawner: TokioSpawner,
                 buffer_provider: TokioBufferProvider::new(),
             },
-            timer: TokioTimer,
             phantom: core::marker::PhantomData,
         }
     }
@@ -1851,7 +1863,6 @@ mod tests {
                 spawner,
                 buffer_provider: TokioBufferProvider::new(),
             },
-            timer: TokioTimer,
             phantom: core::marker::PhantomData,
         };
 
@@ -2641,7 +2652,6 @@ mod tests {
                 spawner: TokioSpawner,
                 buffer_provider: TokioBufferProvider::new(),
             },
-            timer: TokioTimer,
             phantom: core::marker::PhantomData,
         };
 
@@ -2685,7 +2695,7 @@ mod tests {
             control_sender.send(msg).await.unwrap();
             responses.push(rx);
         }
-        let _run_handle = tokio::spawn(inner.run_future());
+        let _run_handle = tokio::spawn(inner.run_future(TokioTimer));
 
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             for (rx, msg) in subscribes {
@@ -3024,6 +3034,33 @@ mod tests {
         ]);
         assert!(registry.get(endpoint_key(Udp, DEVICE_A, 30_509)).is_none());
         assert!(registry.get(endpoint_key(Udp, DEVICE_B, 30_509)).is_some());
+    }
+
+    #[test]
+    fn an_offer_runs_out_after_its_ttl_unless_it_is_max_ttl() {
+        use crate::protocol::sd::{MAX_TTL, TransportProtocol::Udp};
+        let registry = registry_after(std::vec![
+            (
+                DEVICE_A,
+                offer_message(1, 3, std::vec![endpoint_option(Udp, DEVICE_A, 30_509)])
+            ),
+            (
+                DEVICE_B,
+                offer_message(
+                    1,
+                    MAX_TTL,
+                    std::vec![endpoint_option(Udp, DEVICE_B, 30_509)]
+                )
+            ),
+        ]);
+        let ticks_left = |ip| {
+            registry
+                .get(endpoint_key(Udp, ip, 30_509))
+                .unwrap()
+                .ticks_left
+        };
+        assert_eq!(ticks_left(DEVICE_A), Some(4));
+        assert_eq!(ticks_left(DEVICE_B), None);
     }
 
     #[test]

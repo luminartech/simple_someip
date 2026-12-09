@@ -209,6 +209,19 @@ pub enum ClientUpdate<P: PayloadWireFormat> {
     DiscoveryUpdated(DiscoveryMessage<P>),
     /// A remote sender has rebooted (detected via SD session tracking).
     SenderRebooted(SocketAddr),
+    /// The TTL of the last `OfferService` for `endpoint` ran out without a
+    /// renewing offer: between TTL and TTL + 1 s after the client handled
+    /// that offer, later while its event loop is busy. The client has removed
+    /// the endpoint, as a `StopOfferService` from the offering sender would.
+    /// An offer TTL of [`MAX_TTL`](crate::protocol::sd::MAX_TTL) never runs
+    /// out.
+    #[non_exhaustive]
+    OfferExpired {
+        /// The offered service ID and the endpoint the offer named.
+        endpoint: ServiceEndpointKey,
+        /// The instance ID of the offer.
+        instance_id: u16,
+    },
     /// Unicast message received. An error reply arrives as
     /// [`ClientUpdate::ErrorReply`] instead.
     ///
@@ -248,6 +261,14 @@ impl<P: PayloadWireFormat> core::fmt::Debug for ClientUpdate<P> {
         match self {
             Self::DiscoveryUpdated(msg) => f.debug_tuple("DiscoveryUpdated").field(msg).finish(),
             Self::SenderRebooted(addr) => f.debug_tuple("SenderRebooted").field(addr).finish(),
+            Self::OfferExpired {
+                endpoint,
+                instance_id,
+            } => f
+                .debug_struct("OfferExpired")
+                .field("endpoint", endpoint)
+                .field("instance_id", instance_id)
+                .finish(),
             Self::Unicast {
                 message,
                 e2e_status,
