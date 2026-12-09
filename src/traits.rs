@@ -9,6 +9,8 @@ pub struct OfferedInstance {
     pub service: crate::ServiceInstance,
     /// The minor version of the service interface.
     pub minor_version: u32,
+    /// How long the offer is valid, in seconds; 0 on a stop offer.
+    pub ttl: u32,
 }
 
 /// An offer or stop offer entry of an SD message.
@@ -50,6 +52,7 @@ pub(crate) fn for_each_service_offer<'a>(
         let instance = OfferedInstance {
             service,
             minor_version: svc.minor_version,
+            ttl: svc.ttl,
         };
         f(if matches!(entry, Entry::StopOfferService(_)) {
             ServiceOffer::Stop { instance }

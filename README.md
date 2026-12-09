@@ -99,6 +99,7 @@ async fn main() {
             ClientUpdate::Unicast { message, e2e_status, .. } => { /* unicast reply */ }
             ClientUpdate::ErrorReply { header, source, .. } => { /* unmatched error reply */ }
             ClientUpdate::SenderRebooted(addr) => { /* remote reboot detected */ }
+            ClientUpdate::OfferExpired { endpoint, .. } => { /* offer's TTL ran out */ }
             ClientUpdate::Error(err) => { /* error */ }
             _ => { /* updates added in later versions */ }
         }
