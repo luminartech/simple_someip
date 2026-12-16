@@ -539,7 +539,7 @@ scenario!(
 scenario!(
     /// PRS_SOMEIPSD_00356 (Offer TTL) — an Offer that is not renewed expires after its TTL.
     d10_offer_ttl_expiry_removes_service,
-    std = ignore("a service must be removed when its Offer's TTL expires (#169)"),
+    std = run,
     bare_metal = run,
     {
         let fp = FramePeer::start();
