@@ -622,7 +622,7 @@ dependencies = [
 
 [[package]]
 name = "simple-someip"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "automotive-wire-codec",
  "critical-section",
@@ -640,7 +640,7 @@ dependencies = [
 
 [[package]]
 name = "simple-someip-embassy-net"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "critical-section",
  "embassy-executor 0.10.0",
