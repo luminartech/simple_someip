@@ -1,6 +1,6 @@
 [package]
 name = "simple-someip-embassy-net"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "embassy-net `TransportFactory` / `TransportSocket` adapter for the simple-someip crate"
@@ -19,27 +19,18 @@ readme = "README.md"
 #
 
 [dependencies]
-simple-someip = { path = "..", version = "0.15", default-features = false, features = [
+simple-someip = { path = "..", version = "0.16", default-features = false, features = [
     "client",
     "server",
     "bare_metal",
 ] }
-# Pinned to embassy-net 0.4.x. NOTE: this does NOT unify the
-# `embassy-sync` version across the resolved graph — embassy-net
-# 0.4 itself depends on `embassy-sync 0.5.x`, while
-# `simple-someip` (and this crate) use `embassy-sync 0.6`. So the
-# resolved Cargo.lock already carries both versions in parallel,
-# which costs some binary size on firmware targets. We accept
-# that today because the alternative is worse: newer embassy-net
-# releases (0.5+) move on to embassy-sync 0.7+, widening the
-# split further unless the whole embassy stack is upgraded
-# together. Unifying on a single embassy-sync version is a
-# future phase that requires coordinated dep bumps across
-# embassy-{sync,net,executor,time}.
-embassy-net = { version = "0.4", default-features = false, features = [
+# embassy-net 0.9 depends on embassy-sync 0.8, the version
+# `simple-someip` uses; upgrade them together so the graph keeps a
+# single embassy-sync.
+embassy-net = { version = "0.9", default-features = false, features = [
     "udp",
     "proto-ipv4",
-    "igmp",
+    "multicast",
     # smoltcp (embassy-net's underlying TCP/IP stack) requires at
     # least one network-medium feature to be enabled. We enable both
     # `medium-ethernet` (the common case for SOME/IP on automotive
@@ -49,8 +40,8 @@ embassy-net = { version = "0.4", default-features = false, features = [
     "medium-ethernet",
     "medium-ip",
 ] }
-embassy-sync = "0.6"
-heapless = "0.9"
+embassy-sync = "0.8"
+heapless = "0.9.4"
 
 [dev-dependencies]
 # Re-pin `simple-someip` with `std` enabled for the host-side test
@@ -71,11 +62,11 @@ simple-someip = { path = "..", default-features = false, features = [
 # `critical-section/std` provides a host platform impl so embassy-sync
 # / embassy-net link on host; firmware supplies its own.
 critical-section = { version = "1", features = ["std"] }
-embassy-executor = { version = "0.6", features = [
-    "arch-std",
+embassy-executor = { version = "0.10", features = [
+    "platform-std",
     "executor-thread",
 ] }
-embassy-time = { version = "0.3", features = ["std", "generic-queue-8"] }
+embassy-time = { version = "0.5", features = ["std", "generic-queue-8"] }
 # Tokio drives the test harness — `#[tokio::test]` for setup,
 # `tokio::spawn` for the per-stack `Stack::run()` futures, and
 # `tokio::time::timeout` for bounded assertions. Same shape as the

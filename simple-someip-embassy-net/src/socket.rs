@@ -103,7 +103,7 @@ impl Future for EmbassyNetSendFut<'_> {
         match me.socket.poll_send_to(me.buf, me.target, cx) {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Ok(())) => Poll::Ready(Ok(())),
-            Poll::Ready(Err(SendError::NoRoute)) => {
+            Poll::Ready(Err(SendError::NoRoute | SendError::PacketTooLarge)) => {
                 Poll::Ready(Err(TransportError::Io(IoErrorKind::NetworkUnreachable)))
             }
             Poll::Ready(Err(SendError::SocketNotBound)) => {
@@ -131,7 +131,7 @@ impl Future for EmbassyNetRecvFut<'_> {
         let me = self.get_mut();
         match me.socket.poll_recv_from(me.buf, cx) {
             Poll::Pending => Poll::Pending,
-            Poll::Ready(Ok((n, endpoint))) => match endpoint_to_socket_addr_v4(endpoint) {
+            Poll::Ready(Ok((n, meta))) => match endpoint_to_socket_addr_v4(meta.endpoint) {
                 Some(source) => Poll::Ready(Ok(ReceivedDatagram {
                     bytes_received: n,
                     source,
@@ -150,7 +150,7 @@ impl Future for EmbassyNetRecvFut<'_> {
                 }
             },
             Poll::Ready(Err(RecvError::Truncated)) => {
-                // embassy-net 0.4's `poll_recv_from` returns
+                // embassy-net's `poll_recv_from` returns
                 // `RecvError::Truncated` when the datagram does not fit
                 // the receive buffer. It delivers NO bytes and does NOT
                 // surface the original datagram length, so we cannot
@@ -200,9 +200,8 @@ impl TransportSocket for EmbassyNetSocket {
     }
 
     fn join_multicast_v4(&self, _group: Ipv4Addr, _iface: Ipv4Addr) -> Result<(), TransportError> {
-        // embassy-net's multicast-group join lives on
-        // `Stack::join_multicast_group` and is async; the user is
-        // expected to have called it BEFORE constructing any
+        // embassy-net's multicast-group membership belongs to the
+        // `Stack`; the user is expected to have joined BEFORE constructing any
         // EmbassyNetSocket (see EmbassyNetFactory's docstring). We
         // return Ok(()) here so simple-someip's `bind_discovery`
         // path (which always tries to join) does not error out;
@@ -221,9 +220,8 @@ impl TransportSocket for EmbassyNetSocket {
 // ── Address conversions ──────────────────────────────────────────────
 
 fn socket_addr_v4_to_endpoint(addr: SocketAddrV4) -> IpEndpoint {
-    let o = addr.ip().octets();
     IpEndpoint {
-        addr: IpAddress::v4(o[0], o[1], o[2], o[3]),
+        addr: IpAddress::Ipv4(*addr.ip()),
         port: addr.port(),
     }
 }
@@ -245,16 +243,7 @@ fn socket_addr_v4_to_endpoint(addr: SocketAddrV4) -> IpEndpoint {
 /// `TransportError::Unsupported`.
 fn endpoint_to_socket_addr_v4(endpoint: IpEndpoint) -> Option<SocketAddrV4> {
     match endpoint.addr {
-        IpAddress::Ipv4(v4) => {
-            // smoltcp's `Ipv4Address` is `pub struct Address(pub [u8; 4])`
-            // — no `octets()` accessor; the public tuple field is the
-            // documented way in.
-            let o = v4.0;
-            Some(SocketAddrV4::new(
-                Ipv4Addr::new(o[0], o[1], o[2], o[3]),
-                endpoint.port,
-            ))
-        }
+        IpAddress::Ipv4(v4) => Some(SocketAddrV4::new(v4, endpoint.port)),
         #[allow(unreachable_patterns)]
         _ => None,
     }

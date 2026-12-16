@@ -50,7 +50,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, RwLock};
 
 use embassy_net::driver::{Capabilities, Driver, HardwareAddress, LinkState, RxToken, TxToken};
-use embassy_net::{Config, Stack, StackResources, StaticConfigV4};
+use embassy_net::{Config, Runner, Stack, StackResources, StaticConfigV4};
 
 use simple_someip::NoE2E;
 use simple_someip::ServiceInstance;
@@ -206,11 +206,15 @@ const IP_B: Ipv4Addr = Ipv4Addr::new(169, 254, 1, 2);
 const SEED_A: u64 = 0x1111_2222_3333_4444;
 const SEED_B: u64 = 0x5555_6666_7777_8888;
 
-fn build_stack(driver: LoopbackDriver, ip: Ipv4Addr, seed: u64) -> &'static Stack<LoopbackDriver> {
+fn build_stack(
+    driver: LoopbackDriver,
+    ip: Ipv4Addr,
+    seed: u64,
+) -> (Stack<'static>, Runner<'static, LoopbackDriver>) {
     let resources: &'static mut StackResources<STACK_SOCKETS> =
         Box::leak(Box::new(StackResources::<STACK_SOCKETS>::new()));
     let config = Config::ipv4_static(StaticConfigV4 {
-        address: embassy_net::Ipv4Cidr::new(embassy_net::Ipv4Address(ip.octets()), 24),
+        address: embassy_net::Ipv4Cidr::new(ip, 24),
         gateway: None,
         // `Default::default()` picks up embassy-net's bundled
         // `heapless::Vec` (re-exported privately) rather than this
@@ -221,7 +225,7 @@ fn build_stack(driver: LoopbackDriver, ip: Ipv4Addr, seed: u64) -> &'static Stac
         #[allow(clippy::default_trait_access)]
         dns_servers: Default::default(),
     });
-    Box::leak(Box::new(Stack::new(driver, config, resources, seed)))
+    embassy_net::new(driver, config, resources, seed)
 }
 
 // ── Static channels for the Client ──────────────────────────────────
@@ -339,8 +343,8 @@ const INSTANCE_ID: u16 = 1;
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let (drv_a, drv_b) = LoopbackDriver::pair();
-    let stack_a = build_stack(drv_a, IP_A, SEED_A);
-    let stack_b = build_stack(drv_b, IP_B, SEED_B);
+    let (stack_a, mut runner_a) = build_stack(drv_a, IP_A, SEED_A);
+    let (stack_b, mut runner_b) = build_stack(drv_b, IP_B, SEED_B);
 
     let local = tokio::task::LocalSet::new();
     // Box::pin: the combined setup future is ~16 KiB
@@ -348,22 +352,19 @@ async fn main() {
     // stack frame.
     local
         .run_until(Box::pin(async move {
-            tokio::task::spawn_local(async move { stack_a.run().await });
-            tokio::task::spawn_local(async move { stack_b.run().await });
+            tokio::task::spawn_local(async move { runner_a.run().await });
+            tokio::task::spawn_local(async move { runner_b.run().await });
 
             // Multicast group join lives on `Stack`, not on the
             // socket — the adapter's `join_multicast_v4` is a
             // documented no-op. Both sides need to be members
             // for SD multicast to flow.
-            let sd_mc =
-                embassy_net::Ipv4Address(simple_someip::protocol::sd::MULTICAST_IP.octets());
+            let sd_mc = simple_someip::protocol::sd::MULTICAST_IP;
             stack_a
                 .join_multicast_group(sd_mc)
-                .await
                 .expect("server stack joined SD multicast");
             stack_b
                 .join_multicast_group(sd_mc)
-                .await
                 .expect("client stack joined SD multicast");
 
             // ── Server on stack A ────────────────────────────────
