@@ -24,6 +24,9 @@ std::mutex error_replies_mutex;
 std::map<vsomeip::method_t, vsomeip::return_code_e> error_replies;
 // The major version each service was offered with; stop_offer_service must match it.
 std::map<std::pair<uint16_t, uint16_t>, vsomeip::major_version_t> offered_majors;
+// The major version each service was required with. A call to it carries that
+// major as its interface version, which vsomeip 3.8 routes requests by.
+std::map<std::pair<uint16_t, uint16_t>, vsomeip::major_version_t> required_majors;
 // The line protocol's stream. vsomeip's console logger writes to std::cout,
 // so main() moves the original stdout here and points fd 1 at stderr.
 FILE *protocol_out = stdout;
@@ -209,6 +212,7 @@ bool handle(const std::string &line) {
             auto required_major = major(a[2]);
             app->register_message_handler(svc, inst, vsomeip::ANY_METHOD, on_message);
             app->request_service(svc, inst, required_major, vsomeip::ANY_MINOR);
+            required_majors[{svc, inst}] = required_major;
         } else if (cmd == "subscribe" && a.size() == 6) {
             uint16_t svc = id(a[0]), inst = id(a[1]), eg = id(a[2]);
             auto subscribed_major = major(a[3]);
@@ -219,10 +223,13 @@ bool handle(const std::string &line) {
         } else if (cmd == "unsubscribe" && a.size() == 3) {
             app->unsubscribe(id(a[0]), id(a[1]), id(a[2]));
         } else if ((cmd == "call" || cmd == "fire") && a.size() == 4) {
+            uint16_t svc = id(a[0]), inst = id(a[1]);
             auto m = vsomeip::runtime::get()->create_request(false);
-            m->set_service(id(a[0]));
-            m->set_instance(id(a[1]));
+            m->set_service(svc);
+            m->set_instance(inst);
             m->set_method(id(a[2]));
+            auto required = required_majors.find({svc, inst});
+            if (required != required_majors.end()) m->set_interface_version(required->second);
             if (cmd == "fire") m->set_message_type(vsomeip::message_type_e::MT_REQUEST_NO_RETURN);
             m->set_payload(make_payload(a[3]));
             app->send(m);

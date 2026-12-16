@@ -54,7 +54,7 @@ means empty.
 | `require <svc> <inst> <major>` | Look for a service |
 | `subscribe <svc> <inst> <eg> <major> <events> <fields>` | Subscribe to an eventgroup |
 | `unsubscribe <svc> <inst> <eg>` | Unsubscribe |
-| `call <svc> <inst> <method> <payload>` / `fire …` | Send a request / a fire-and-forget request |
+| `call <svc> <inst> <method> <payload>` / `fire …` | Send a request / a fire-and-forget request. Its interface version is the major the service was required with; `require` it first, or vsomeip 3.8 and later drop the request |
 | `error-reply <method> <return_code>` | Answer future requests for `method` with an error |
 | `quit` | Stop |
 
