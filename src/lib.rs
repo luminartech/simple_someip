@@ -240,7 +240,7 @@ pub mod bare_metal_tasks;
 pub mod embassy_channels;
 /// No-alloc SOME/IP + SD datagram codec: transport-agnostic
 /// builders/parsers used by the client and server receive loops, the
-/// firmware shim, and the spawnable futures in [`bare_metal_tasks`].
+/// firmware shim, and the spawnable futures in `bare_metal_tasks`.
 #[cfg(any(feature = "bare_metal", feature = "client", feature = "server"))]
 pub mod sd_codec;
 mod service_instance;

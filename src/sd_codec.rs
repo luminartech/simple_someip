@@ -5,7 +5,7 @@
 //! SD datagrams, and parse inbound SOME/IP / SOME/IP-SD datagrams. No
 //! async, no sockets, no allocation — callers own the scratch buffer and
 //! the transmit path. These back the spawnable futures in
-//! [`crate::bare_metal_tasks`] and the firmware's publish/deinit FFI, so
+//! `bare_metal_tasks` and the firmware's publish/deinit FFI, so
 //! that no SOME/IP byte-encoding or header-parsing lives in the firmware.
 //! [`SdSessionCounter`](crate::sd_codec::SdSessionCounter) numbers the SD
 //! datagrams.
