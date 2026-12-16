@@ -22,11 +22,11 @@
 //!
 //! ```toml
 //! [dependencies]
-//! simple-someip = { version = "0.8", default-features = false,
+//! simple-someip = { version = "0.16", default-features = false,
 //!                   features = ["client", "server", "bare_metal"] }
-//! simple-someip-embassy-net = "0.1"
-//! embassy-net = { version = "0.4", default-features = false,
-//!                 features = ["udp", "proto-ipv4", "igmp"] }
+//! simple-someip-embassy-net = "0.3"
+//! embassy-net = { version = "0.9", default-features = false,
+//!                 features = ["udp", "proto-ipv4", "multicast"] }
 //! ```
 //!
 //! [`simple-someip`]: https://crates.io/crates/simple-someip

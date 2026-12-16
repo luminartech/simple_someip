@@ -780,7 +780,7 @@ where
                 // spawned socket-loop future returns and is dropped. That drop
                 // releases its `BufferLease` (#125), freeing the pool slot for
                 // the next bind — no explicit buffer release is needed here.
-                unicast_sockets.remove(port);
+                unicast_sockets.swap_remove(port);
                 crate::log::warn!("Unicast socket on port {port} closed; evicted from registry");
             }
             if let Some(msg) = delivered {
@@ -1335,7 +1335,7 @@ where
                                  MessageType::Response | MessageType::Error
                              );
                              if answers_request
-                                 && let Some(sender) = pending_responses.remove(&header.request_id())
+                                 && let Some(sender) = pending_responses.swap_remove(&header.request_id())
                              {
                                  let reply = match (error_reply, e2e_status) {
                                      (Some(error_reply), _) => Err(error_reply),
