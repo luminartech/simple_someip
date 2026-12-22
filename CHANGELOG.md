@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [0.16.0](https://github.com/luminartech/simple_someip/compare/v0.15.0...v0.16.0) - 2026-12-22
+
+### Documentation
+
+- *(sd_codec)* name bare_metal_tasks without linking it
+
+### Fixed
+
+- *(client)* remove an offered endpoint once its Offer's TTL runs out
+- *(client)* build sd_codec with the client feature alone
+- *(client)* number unicast SD messages per peer, apart from the multicast ones
+- *(server)* number unicast SD messages per peer, apart from the multicast ones
+- *(deps)* [**breaking**] move to heapless 0.9.4 and embassy-net 0.9 to clear nine RUSTSEC advisories
+
 ## [0.13.1](https://github.com/luminartech/simple_someip/compare/v0.13.0...v0.13.1) - 2026-09-29
 
 ### Documentation
