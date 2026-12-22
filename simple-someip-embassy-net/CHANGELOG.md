@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0](https://github.com/luminartech/simple_someip/compare/simple-someip-embassy-net-v0.2.0...simple-someip-embassy-net-v0.3.0) - 2026-12-22
+
+### Added
+
+- *(server)* [**breaking**] track the found instances in the server and find them again when gone
+- *(server)* report each Offer and StopOffer to an observer
+
+### Changed
+
+- *(server)* [**breaking**] hold the offered service in one Option<Offering>
+
+### Fixed
+
+- *(deps)* [**breaking**] move to heapless 0.9.4 and embassy-net 0.9 to clear nine RUSTSEC advisories
+
 ## [0.2.0](https://github.com/luminartech/simple_someip/compare/v0.1.0...v0.2.0) - 2026-09-29
 
 ### Added
