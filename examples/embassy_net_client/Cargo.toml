@@ -29,10 +29,10 @@ simple-someip-embassy-net = { path = "../../simple-someip-embassy-net" }
 
 # embassy-net + embassy-sync versions pinned to match the adapter
 # crate's deps so cargo doesn't fork the dep tree.
-embassy-net = { version = "0.4", default-features = false, features = [
+embassy-net = { version = "0.9", default-features = false, features = [
     "udp",
     "proto-ipv4",
-    "igmp",
+    "multicast",
     "medium-ethernet",
     "medium-ip",
 ] }
@@ -48,4 +48,4 @@ critical-section = { version = "1", features = ["std"] }
 # uses internally. The `std` + `generic-queue-8` features supply a
 # host platform driver so the binary links. Real firmware uses a
 # board-specific embassy-time driver and drops these features.
-embassy-time = { version = "0.3", features = ["std", "generic-queue-8"] }
+embassy-time = { version = "0.5", features = ["std", "generic-queue-8"] }

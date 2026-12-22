@@ -24,7 +24,7 @@ exclude = ["tools/size_probe"]
 
 [package]
 name = "simple-someip"
-version = "0.15.0"
+version = "0.16.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "A lightweight SOME/IP serialization and communication library"
@@ -44,7 +44,7 @@ categories = ["network-programming", "embedded", "no-std", "encoding"]
 # `critical-section` and `portable-atomic` deps ship with embassy-sync and
 # are satisfiable on the Infineon AURIX TriCore target (HighTec toolchain)
 # per the bare_metal_plan_v2 TriCore delta.
-embassy-sync = { version = "0.6", optional = true }
+embassy-sync = { version = "0.8", optional = true }
 # Stock embassy-executor (raw::Executor + the `nightly` static task-pool
 # storage) for the `bare-metal-runtime` feature: the reusable runtime owns
 # the executor + the single composed task so platforms don't. `nightly`
@@ -73,7 +73,7 @@ futures-util = { version = "0.3", default-features = false, features = [
     "async-await",
     "async-await-macro",
 ], optional = true }
-heapless = "0.9"
+heapless = "0.9.4"
 socket2 = { version = "0.5", optional = true, features = ["all"] }
 thiserror = { version = "2", default-features = false }
 tokio = { version = "1", default-features = false, features = [

@@ -26,4 +26,4 @@ critical-section = { version = "1", features = ["std"] }
 # RefCell<_>>` type. The
 # version pin matches what simple-someip's `bare_metal` feature pulls
 # transitively (so we don't accidentally fork the dep tree).
-embassy-sync = "0.6"
+embassy-sync = "0.8"

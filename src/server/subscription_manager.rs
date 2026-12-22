@@ -239,7 +239,7 @@ impl SubscriptionManager {
             subscribers.retain(|s| s.address != subscriber_addr);
 
             if subscribers.is_empty() {
-                self.subscriptions.remove(&key);
+                self.subscriptions.swap_remove(&key);
             }
 
             crate::log::info!(

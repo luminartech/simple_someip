@@ -27,8 +27,8 @@
 //!
 //! Runtime: `#[tokio::test(flavor = "current_thread")]` plus a
 //! `LocalSet` driving the per-stack `spawn_local` runners.
-//! `Stack<LoopbackDriver>` is `!Sync` (RefCell internals), so
-//! `Stack::run()` is `!Send` — multi-threaded `tokio::spawn` does
+//! The stack state is a shared `RefCell`, so `Runner::run()` is
+//! `!Send` — multi-threaded `tokio::spawn` does
 //! not type-check. The same constraint propagates through
 //! `EmbassyNetSocket` and forces the `_local` Client paths plus
 //! `Server::run_with_buffers` (no `Send` bound).
@@ -40,7 +40,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use embassy_net::driver::{Capabilities, Driver, HardwareAddress, LinkState, RxToken, TxToken};
-use embassy_net::{Config, Stack, StackResources, StaticConfigV4};
+use embassy_net::{Config, Runner, Stack, StackResources, StaticConfigV4};
 
 use simple_someip::ServiceInstance;
 use simple_someip::server::Offering;
@@ -211,35 +211,38 @@ impl TxToken for LoopbackTxToken {
 
 // ── Stack scaffolding ────────────────────────────────────────────────
 //
-// embassy-net's `Stack::new` requires `&'static mut StackResources`,
-// and `EmbassyNetFactory::new` requires `&'static Stack<D>`. Tests
+// `embassy_net::new` requires `&'static mut StackResources`, and
+// `EmbassyNetFactory::new` requires a `Stack<'static>`. Tests
 // materialize both via `Box::leak` — host-only, fresh per test.
 
 const STACK_SOCKETS: usize = 8;
 
-/// Build a stack on `ip/24` with our `LoopbackDriver`. Returns a
-/// `&'static Stack<LoopbackDriver>` ready for `EmbassyNetFactory`
-/// and a separately-leaked future to `tokio::spawn` for the
-/// stack's run loop.
-fn build_stack(driver: LoopbackDriver, ip: Ipv4Addr, seed: u64) -> &'static Stack<LoopbackDriver> {
+/// Build a stack on `ip/24` with our `LoopbackDriver`. Returns the
+/// `Stack<'static>` handle for `EmbassyNetFactory` and the `Runner`
+/// whose `run()` future drives the stack.
+fn build_stack(
+    driver: LoopbackDriver,
+    ip: Ipv4Addr,
+    seed: u64,
+) -> (Stack<'static>, Runner<'static, LoopbackDriver>) {
     let resources: &'static mut StackResources<STACK_SOCKETS> =
         Box::leak(Box::new(StackResources::<STACK_SOCKETS>::new()));
     let config = Config::ipv4_static(StaticConfigV4 {
-        address: embassy_net::Ipv4Cidr::new(embassy_net::Ipv4Address(ip.octets()), 24),
+        address: embassy_net::Ipv4Cidr::new(ip, 24),
         gateway: None,
         // `Default::default()` picks up embassy-net's bundled
         // `heapless::Vec` version rather than this adapter's
         // (different majors don't share types).
         dns_servers: Default::default(),
     });
-    Box::leak(Box::new(Stack::new(driver, config, resources, seed)))
+    embassy_net::new(driver, config, resources, seed)
 }
 
 // ── Stack pair convenience ──────────────────────────────────────────
 //
-// embassy-net's `Stack<D>` holds a `RefCell<Inner<D>>` for smoltcp
-// state, so it is `!Sync`. That makes the `Stack::run()` future
-// `!Send` (it captures `&'static Stack<D>`), which forces a
+// embassy-net's stack state lives in a `RefCell` shared by the
+// `Stack` handle and its `Runner`, so the `Runner::run()` future is
+// `!Send`, which forces a
 // single-threaded test runtime: `#[tokio::test(flavor =
 // "current_thread")]` plus a `LocalSet` that drives the per-stack
 // `spawn_local` runners. The same constraint forces the SOME/IP
@@ -256,14 +259,14 @@ const SEED_B: u64 = 0x5555_6666_7777_8888;
 #[tokio::test(flavor = "current_thread")]
 async fn adapter_udp_roundtrip() {
     let (drv_a, drv_b) = LoopbackDriver::pair();
-    let stack_a = build_stack(drv_a, IP_A, SEED_A);
-    let stack_b = build_stack(drv_b, IP_B, SEED_B);
+    let (stack_a, mut runner_a) = build_stack(drv_a, IP_A, SEED_A);
+    let (stack_b, mut runner_b) = build_stack(drv_b, IP_B, SEED_B);
 
     let local = tokio::task::LocalSet::new();
     local
         .run_until(async move {
-            tokio::task::spawn_local(async move { stack_a.run().await });
-            tokio::task::spawn_local(async move { stack_b.run().await });
+            tokio::task::spawn_local(async move { runner_a.run().await });
+            tokio::task::spawn_local(async move { runner_b.run().await });
 
             let pool_a: &'static SocketPool<2, LINK_MTU, LINK_MTU> =
                 Box::leak(Box::new(SocketPool::new()));
@@ -316,12 +319,12 @@ async fn adapter_udp_roundtrip() {
 #[tokio::test(flavor = "current_thread")]
 async fn factory_bind_returns_address_in_use_when_pool_exhausted() {
     let (drv_a, _drv_b) = LoopbackDriver::pair();
-    let stack_a = build_stack(drv_a, IP_A, SEED_A);
+    let (stack_a, mut runner_a) = build_stack(drv_a, IP_A, SEED_A);
 
     let local = tokio::task::LocalSet::new();
     local
         .run_until(async move {
-            tokio::task::spawn_local(async move { stack_a.run().await });
+            tokio::task::spawn_local(async move { runner_a.run().await });
 
             // Pool of size 1: claim the only slot, then verify a
             // second bind fails with AddressInUse.
@@ -352,12 +355,12 @@ async fn factory_bind_returns_address_in_use_when_pool_exhausted() {
 #[tokio::test(flavor = "current_thread")]
 async fn factory_bind_accepts_wildcard_ip() {
     let (drv_a, _drv_b) = LoopbackDriver::pair();
-    let stack_a = build_stack(drv_a, IP_A, SEED_A);
+    let (stack_a, mut runner_a) = build_stack(drv_a, IP_A, SEED_A);
 
     let local = tokio::task::LocalSet::new();
     local
         .run_until(async move {
-            tokio::task::spawn_local(async move { stack_a.run().await });
+            tokio::task::spawn_local(async move { runner_a.run().await });
 
             let pool: &'static SocketPool<1, LINK_MTU, LINK_MTU> =
                 Box::leak(Box::new(SocketPool::new()));
@@ -387,8 +390,8 @@ async fn factory_bind_accepts_wildcard_ip() {
 // `H` parameter even though `EmbassyNetSocket` is `!Sync`.
 //
 // Both tests run on `flavor = "current_thread"` + `LocalSet` because:
-//   - `Stack<LoopbackDriver>` is `!Sync` (RefCell internals), so
-//     `Stack::run()` is `!Send`. Multi-thread `tokio::spawn`
+//   - The stack state is a shared `RefCell`, so
+//     `Runner::run()` is `!Send`. Multi-thread `tokio::spawn`
 //     rejects it.
 //   - `EmbassyNetSocket` is `!Sync` for the same reason. The
 //     Client's run-future captures `&self.unicast_socket`-style
@@ -559,14 +562,14 @@ fn _poll_use(p: Poll<()>) -> Poll<()> {
 #[tokio::test(flavor = "current_thread")]
 async fn client_receives_server_sd_announcement() {
     let (drv_a, drv_b) = LoopbackDriver::pair();
-    let stack_a = build_stack(drv_a, IP_A, SEED_A);
-    let stack_b = build_stack(drv_b, IP_B, SEED_B);
+    let (stack_a, mut runner_a) = build_stack(drv_a, IP_A, SEED_A);
+    let (stack_b, mut runner_b) = build_stack(drv_b, IP_B, SEED_B);
 
     let local = tokio::task::LocalSet::new();
     local
         .run_until(async move {
-            tokio::task::spawn_local(async move { stack_a.run().await });
-            tokio::task::spawn_local(async move { stack_b.run().await });
+            tokio::task::spawn_local(async move { runner_a.run().await });
+            tokio::task::spawn_local(async move { runner_b.run().await });
 
             // Both stacks join the SD multicast group at the
             // smoltcp level. The `EmbassyNetFactory`'s adapter
@@ -574,20 +577,12 @@ async fn client_receives_server_sd_announcement() {
             // factory.rs docstring) — multicast subscription has
             // to happen on the `Stack` directly, before any
             // `Server` / `Client` constructs sockets that need it.
-            // embassy-net's `Stack::join_multicast_group` takes
-            // `T: Into<IpAddress>`. There is no
-            // `core::net::Ipv4Addr -> IpAddress` blanket impl in
-            // embassy-net 0.4, so explicitly construct the
-            // smoltcp-flavour `Ipv4Address` from octets.
-            let sd_mc =
-                embassy_net::Ipv4Address(simple_someip::protocol::sd::MULTICAST_IP.octets());
+            let sd_mc = simple_someip::protocol::sd::MULTICAST_IP;
             stack_a
                 .join_multicast_group(sd_mc)
-                .await
                 .expect("stack A multicast join");
             stack_b
                 .join_multicast_group(sd_mc)
-                .await
                 .expect("stack B multicast join");
 
             // ── Server on stack A ────────────────────────────────
@@ -705,14 +700,14 @@ async fn client_receives_server_sd_announcement() {
 #[tokio::test(flavor = "current_thread")]
 async fn client_send_request_server_runloop_stable() {
     let (drv_a, drv_b) = LoopbackDriver::pair();
-    let stack_a = build_stack(drv_a, IP_A, SEED_A);
-    let stack_b = build_stack(drv_b, IP_B, SEED_B);
+    let (stack_a, mut runner_a) = build_stack(drv_a, IP_A, SEED_A);
+    let (stack_b, mut runner_b) = build_stack(drv_b, IP_B, SEED_B);
 
     let local = tokio::task::LocalSet::new();
     local
         .run_until(async move {
-            tokio::task::spawn_local(async move { stack_a.run().await });
-            tokio::task::spawn_local(async move { stack_b.run().await });
+            tokio::task::spawn_local(async move { runner_a.run().await });
+            tokio::task::spawn_local(async move { runner_b.run().await });
 
             // No multicast join here — passive server doesn't use SD,
             // and the client doesn't need discovery (we'll wire it up

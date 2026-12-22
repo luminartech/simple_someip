@@ -12,7 +12,6 @@ use core::net::{Ipv4Addr, SocketAddrV4};
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use embassy_net::Stack;
-use embassy_net::driver::Driver;
 use embassy_net::udp::{PacketMetadata, UdpSocket};
 use embassy_net::{IpAddress, IpListenEndpoint};
 
@@ -168,13 +167,13 @@ impl<const POOL: usize, const RX_BUF: usize, const TX_BUF: usize> SlotReclaim
 
 /// embassy-net `TransportFactory` implementation.
 ///
-/// Holds a reference to the embassy-net `Stack<D>` and a `&'static`
+/// Holds the embassy-net [`Stack`] handle and a `&'static`
 /// [`SocketPool`] from which `bind()` allocates per-socket buffers.
 ///
 /// # Thread-safety
 ///
 /// `EmbassyNetFactory` is intentionally `!Send + !Sync`. embassy-net's
-/// `Stack<D>` uses interior `RefCell` for its socket-set bookkeeping
+/// `Stack` uses interior `RefCell` for its socket-set bookkeeping
 /// and is designed to be driven from a single embassy executor task;
 /// allowing the factory to cross thread boundaries would let two
 /// threads call `bind()` concurrently and race on the stack's
@@ -191,21 +190,19 @@ impl<const POOL: usize, const RX_BUF: usize, const TX_BUF: usize> SlotReclaim
 ///
 /// ```compile_fail
 /// # use simple_someip_embassy_net::{EmbassyNetFactory, SocketPool};
-/// # use embassy_net::driver::Driver;
 /// fn assert_send<T: Send>() {}
-/// fn check<D: Driver + 'static>() {
+/// fn check() {
 ///     // `EmbassyNetFactory` is intentionally `!Send` — this must NOT compile.
-///     assert_send::<EmbassyNetFactory<D, 1, 1, 1>>();
+///     assert_send::<EmbassyNetFactory<1, 1, 1>>();
 /// }
 /// ```
 ///
 /// ```compile_fail
 /// # use simple_someip_embassy_net::{EmbassyNetFactory, SocketPool};
-/// # use embassy_net::driver::Driver;
 /// fn assert_sync<T: Sync>() {}
-/// fn check<D: Driver + 'static>() {
+/// fn check() {
 ///     // `EmbassyNetFactory` is intentionally `!Sync` — this must NOT compile.
-///     assert_sync::<EmbassyNetFactory<D, 1, 1, 1>>();
+///     assert_sync::<EmbassyNetFactory<1, 1, 1>>();
 /// }
 /// ```
 ///
@@ -213,15 +210,14 @@ impl<const POOL: usize, const RX_BUF: usize, const TX_BUF: usize> SlotReclaim
 ///
 /// `TransportSocket::join_multicast_v4` on the returned socket is
 /// **a documented no-op** because embassy-net's multicast-group
-/// join lives on [`Stack::join_multicast_group`] and is async,
-/// while our trait method is sync. The user is expected to call
-/// `stack.join_multicast_group(...)` at stack-init time, BEFORE
-/// constructing the `Client` — typically:
+/// membership belongs to the [`Stack`], not to a socket: a leave
+/// through one socket would cut off every other socket. Call
+/// [`Stack::join_multicast_group`] at stack-init time, before
+/// constructing the `Client`:
 ///
 /// ```ignore
 /// // At stack init:
 /// stack.join_multicast_group(simple_someip::protocol::sd::MULTICAST_IP)
-///     .await
 ///     .unwrap();
 ///
 /// // Then build the Client:
@@ -231,11 +227,8 @@ impl<const POOL: usize, const RX_BUF: usize, const TX_BUF: usize> SlotReclaim
 ///
 /// Without that explicit join, multicast SD traffic will not be
 /// delivered to any socket bound through this factory.
-pub struct EmbassyNetFactory<D, const POOL: usize, const RX_BUF: usize, const TX_BUF: usize>
-where
-    D: Driver + 'static,
-{
-    stack: &'static Stack<D>,
+pub struct EmbassyNetFactory<const POOL: usize, const RX_BUF: usize, const TX_BUF: usize> {
+    stack: Stack<'static>,
     pool: &'static SocketPool<POOL, RX_BUF, TX_BUF>,
     /// Marker that pins the factory to a single thread. embassy-net's
     /// `Stack` is not safe to drive `bind()` on from multiple threads
@@ -244,20 +237,18 @@ where
     _not_thread_safe: PhantomData<*const ()>,
 }
 
-impl<D, const POOL: usize, const RX_BUF: usize, const TX_BUF: usize>
-    EmbassyNetFactory<D, POOL, RX_BUF, TX_BUF>
-where
-    D: Driver + 'static,
+impl<const POOL: usize, const RX_BUF: usize, const TX_BUF: usize>
+    EmbassyNetFactory<POOL, RX_BUF, TX_BUF>
 {
-    /// Build a factory borrowing from the given `Stack` and socket pool.
+    /// Build a factory over the given `Stack` and socket pool.
     ///
-    /// Both references must be `'static` because each bound
+    /// Both must be `'static` because each bound
     /// [`UdpSocket`] borrows from the stack and pool storage for the
     /// socket's lifetime, and our [`EmbassyNetSocket`] is stored in
     /// the simple-someip run-loop's task state (which itself outlives
     /// the `EmbassyNetFactory`).
     #[must_use]
-    pub fn new(stack: &'static Stack<D>, pool: &'static SocketPool<POOL, RX_BUF, TX_BUF>) -> Self {
+    pub fn new(stack: Stack<'static>, pool: &'static SocketPool<POOL, RX_BUF, TX_BUF>) -> Self {
         Self {
             stack,
             pool,
@@ -295,10 +286,8 @@ impl core::future::Future for EmbassyNetBindFuture {
     }
 }
 
-impl<D, const POOL: usize, const RX_BUF: usize, const TX_BUF: usize> TransportFactory
-    for EmbassyNetFactory<D, POOL, RX_BUF, TX_BUF>
-where
-    D: Driver + 'static,
+impl<const POOL: usize, const RX_BUF: usize, const TX_BUF: usize> TransportFactory
+    for EmbassyNetFactory<POOL, RX_BUF, TX_BUF>
 {
     type Socket = EmbassyNetSocket;
     type BindFuture<'a> = EmbassyNetBindFuture;
@@ -355,8 +344,7 @@ where
         let listen_addr: Option<IpAddress> = if addr.ip().is_unspecified() {
             None
         } else {
-            let o = addr.ip().octets();
-            Some(IpAddress::v4(o[0], o[1], o[2], o[3]))
+            Some(IpAddress::Ipv4(*addr.ip()))
         };
         let listen_endpoint = IpListenEndpoint {
             addr: listen_addr,
